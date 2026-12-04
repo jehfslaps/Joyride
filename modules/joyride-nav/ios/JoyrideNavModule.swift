@@ -26,6 +26,12 @@ public final class JoyrideNavModule: Module {
       Task { @MainActor in JoyrideCarPlay.shared.setRecording(on, message: message, startedAt: start, trail: seed) }
     }
 
+    /// New recorded positions for CarPlay's green trail (straight from the recorder).
+    Function("addTrailPoints") { (points: [[Double]]) in
+      let coords = points.compactMap(Self.coordinate)
+      Task { @MainActor in JoyrideRecordingOverlay.shared.addRecorded(coords) }
+    }
+
     /// A Record or Stop tapped on CarPlay while JavaScript wasn't listening yet: "start", "stop" or null.
     Function("takeRecordRequest") { () -> String? in
       let pending = JoyrideNavModule.pendingRecord

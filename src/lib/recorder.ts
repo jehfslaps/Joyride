@@ -5,6 +5,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
+import { JoyrideNav } from '../../modules/joyride-nav';
 import { distance } from './geo';
 import {
   ASK_AFTER_MS,
@@ -74,6 +75,7 @@ TaskManager.defineTask<{ locations: Location.LocationObject[] }>(RECORD_TASK, as
   await ensureLoaded();
   const ps = await parkedState();
   let added = false;
+  const fresh: [number, number][] = [];
   for (const loc of data.locations) {
     const acc = loc.coords.accuracy;
     if (acc != null && acc > MAX_ACCURACY_M) continue;
@@ -91,10 +93,17 @@ TaskManager.defineTask<{ locations: Location.LocationObject[] }>(RECORD_TASK, as
       if (distance([last[0], last[1]], [p[0], p[1]]) < MIN_STEP_M) continue;
     }
     points.push(p);
+    fresh.push([p[0], p[1]]);
     added = true;
   }
   if (added) {
     notify();
+    // CarPlay's green trail follows exactly what's being recorded.
+    try {
+      JoyrideNav?.addTrailPoints?.(fresh);
+    } catch {
+      // CarPlay not set up in this build
+    }
     await persist();
   }
   if (Date.now() - parkedPersisted > 15000) {

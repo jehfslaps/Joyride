@@ -21,6 +21,8 @@ type JoyrideNavNative = {
    * with an optional message for the car screen, when it started (ms) and the path so far.
    */
   setRecording(on: boolean, message: string | null, startedAt: number | null, trail: [number, number][] | null): void;
+  /** New recorded positions for CarPlay's green trail. */
+  addTrailPoints(points: [number, number][]): void;
   /** A Record/Stop tapped on CarPlay before the app was listening: 'start', 'stop' or null. */
   takeRecordRequest(): string | null;
   addListener(event: 'onNavigationEnded', listener: (e: NavigationEnded) => void): EventSubscription;

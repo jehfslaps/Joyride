@@ -25,6 +25,8 @@ final class JoyrideRecordingOverlay {
   private var locationWatch: AnyCancellable?
   private var clock: Timer?
   private(set) var isOn = false
+  /// When the recorder last sent positions; Mapbox's own positions only fill in if it goes quiet.
+  private var lastRecorded = Date.distantPast
 
   /// Starts showing the recording on `host` (the CarPlay map screen).
   func start(on host: UIViewController?, mapView: MapView?, startedAt: Date?, trail seed: [CLLocationCoordinate2D]) {
@@ -38,7 +40,10 @@ final class JoyrideRecordingOverlay {
       .map(\.enhancedLocation)
       .receive(on: DispatchQueue.main)
       .sink { location in
-        MainActor.assumeIsolated { JoyrideRecordingOverlay.shared.add(location.coordinate) }
+        MainActor.assumeIsolated {
+          let overlay = JoyrideRecordingOverlay.shared
+          if Date().timeIntervalSince(overlay.lastRecorded) > 8 { overlay.add(location.coordinate) }
+        }
       }
 
     clock?.invalidate()
@@ -89,7 +94,18 @@ final class JoyrideRecordingOverlay {
     mapView = nil
   }
 
+  /// Positions from the recorder itself (the trail matches the saved drive).
+  func addRecorded(_ coords: [CLLocationCoordinate2D]) {
+    guard isOn, !coords.isEmpty else { return }
+    lastRecorded = Date()
+    for c in coords { add(c, redraw: false) }
+    drawTrail(fresh: false)
+  }
+
   private func tick() {
+    // The map can drop added layers when its style reloads (day/night, a new
+    // car screen); put the trail back if it's missing.
+    if let map = mapView?.mapboxMap, isOn, !map.layerExists(withId: Self.layerId) { drawTrail(fresh: true) }
     let s = max(0, Int(Date().timeIntervalSince(startedAt)))
     let text = s >= 3600
       ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
@@ -97,14 +113,14 @@ final class JoyrideRecordingOverlay {
     badge?.time = text
   }
 
-  private func add(_ c: CLLocationCoordinate2D) {
+  private func add(_ c: CLLocationCoordinate2D, redraw: Bool = true) {
     guard isOn, CLLocationCoordinate2DIsValid(c) else { return }
     if let last = trail.last,
        CLLocation(latitude: last.latitude, longitude: last.longitude).distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude)) < 4 {
       return
     }
     trail.append(c)
-    drawTrail(fresh: false)
+    if redraw { drawTrail(fresh: false) }
   }
 
   private func drawTrail(fresh: Bool) {
