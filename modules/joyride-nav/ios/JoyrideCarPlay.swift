@@ -255,8 +255,8 @@ final class JoyrideCarPlay: NSObject, CarPlayManagerDelegate {
 
   /// Puts our buttons on the driving screen (again), in case anything reset them.
   func installDrivingButtons() {
-    guard let template = manager?.interfaceController?.rootTemplate as? CPMapTemplate,
-          template.currentActivity == .navigating else { return }
+    guard manager?.carPlayNavigationViewController != nil,
+          let template = manager?.interfaceController?.rootTemplate as? CPMapTemplate else { return }
     template.mapButtons = drivingButtons()
   }
 
