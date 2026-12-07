@@ -181,6 +181,8 @@ final class JoyrideCarPlay: NSObject, CarPlayManagerDelegate {
       navigationViewController.routeLineTracksTraversal = true
       JoyrideCompass.apply(to: navigationViewController.navigationMapView, animated: false)
       JoyrideCarPlay.shared.watchArrows(in: navigationViewController)
+      if let view = navigationViewController.navigationMapView { JoyrideCarPlay.shared.watchCamera(on: view) }
+      JoyrideCarPlay.shared.installDrivingButtons()
     }
   }
 
@@ -202,6 +204,7 @@ final class JoyrideCarPlay: NSObject, CarPlayManagerDelegate {
   nonisolated func carPlayManagerDidEndNavigation(_ carPlayManager: CarPlayManager, byCanceling canceled: Bool) {
     MainActor.assumeIsolated {
       JoyrideCarPlay.shared.arrowWatch = nil
+      JoyrideCarPlay.shared.endDrivingCamera()
       JoyrideNavigator.shared.endFromCarPlay(canceled: canceled)
       // Still recording: keep the map following you.
       if JoyrideCarPlay.shared.recording { JoyrideCarPlay.shared.followWhileRecording(true) }
@@ -214,15 +217,47 @@ final class JoyrideCarPlay: NSObject, CarPlayManagerDelegate {
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
   }
 
+  /// While driving, down the right side (CarPlay allows four):
+  ///  - location: back to following you; while following, it's the compass
+  ///    (heading-up / north-up);
+  ///  - overview: the whole drive (not on mystery drives, so the spot stays secret);
+  ///  - zoom in, zoom out.
+  /// Zoom and overview stay put until you tap location, even when the next
+  /// piece of the drive starts.
+  private var locationButton: CPMapButton?
+
   func drivingButtons() -> [CPMapButton] {
-    let recenter = CPMapButton { _ in MainActor.assumeIsolated { JoyrideCarPlay.shared.follow() } }
-    recenter.image = Self.symbol("location.fill")
-    let compass = compassButton { JoyrideCarPlay.shared.manager?.navigationMapView }
+    let location = CPMapButton { _ in MainActor.assumeIsolated { JoyrideCarPlay.shared.tappedLocation() } }
+    locationButton = location
+    refreshLocationButton()
     let zoomIn = CPMapButton { _ in MainActor.assumeIsolated { JoyrideCarPlay.shared.zoom(by: 1) } }
     zoomIn.image = Self.symbol("plus")
     let zoomOut = CPMapButton { _ in MainActor.assumeIsolated { JoyrideCarPlay.shared.zoom(by: -1) } }
     zoomOut.image = Self.symbol("minus")
-    return [recenter, compass, zoomIn, zoomOut]
+    guard !JoyrideTheme.secret else { return [location, zoomIn, zoomOut] }
+    let overview = CPMapButton { _ in MainActor.assumeIsolated { JoyrideCarPlay.shared.showOverview() } }
+    overview.image = Self.symbol("point.topleft.down.to.point.bottomright.curvepath")
+    return [location, overview, zoomIn, zoomOut]
+  }
+
+  private func refreshLocationButton() {
+    locationButton?.image = Self.symbol(holdCamera ? "location" : JoyrideCompass.symbolName)
+  }
+
+  private func tappedLocation() {
+    if holdCamera {
+      follow()
+    } else {
+      JoyrideCompass.toggle(on: manager?.navigationMapView)
+      refreshLocationButton()
+    }
+  }
+
+  /// Puts our buttons on the driving screen (again), in case anything reset them.
+  func installDrivingButtons() {
+    guard let template = manager?.interfaceController?.rootTemplate as? CPMapTemplate,
+          template.currentActivity == .navigating else { return }
+    template.mapButtons = drivingButtons()
   }
 
   /// Browsing the map (and recording): Mapbox's recenter and zoom, plus the compass.
@@ -328,17 +363,77 @@ final class JoyrideCarPlay: NSObject, CarPlayManagerDelegate {
     liveOnCar()
   }
 
+  // MARK: Camera while driving
+
+  /// You zoomed or asked for the overview: keep that view (Mapbox would
+  /// otherwise snap back to following you whenever the next piece of the
+  /// drive starts) until you tap the location button.
+  private(set) var holdCamera = false
+  private var heldCamera: CameraOptions?
+  private var cameraWatch: AnyCancellable?
+
+  /// Watches the driving map's camera, putting your view back if it's taken away.
+  func watchCamera(on view: NavigationMapView) {
+    holdCamera = false
+    heldCamera = nil
+    cameraWatch = view.navigationCamera.cameraStates
+      .receive(on: DispatchQueue.main)
+      .sink { [weak view] state in
+        MainActor.assumeIsolated {
+          let car = JoyrideCarPlay.shared
+          guard car.holdCamera, let view, state != .idle else { return }
+          view.navigationCamera.stop()
+          if let held = car.heldCamera { view.mapView.camera.ease(to: held, duration: 0.25) }
+        }
+      }
+  }
+
+  private func hold(_ camera: CameraOptions, on view: NavigationMapView, duration: TimeInterval) {
+    holdCamera = true
+    heldCamera = camera
+    view.navigationCamera.stop()
+    view.mapView.camera.ease(to: camera, duration: duration)
+    refreshLocationButton()
+  }
+
   /// Zooming pauses following you (like Apple Maps); the location button picks it back up.
   func zoom(by step: Double) {
     guard let view = manager?.navigationMapView, let map = view.mapView.mapboxMap else { return }
-    view.navigationCamera.stop()
-    var camera = CameraOptions(cameraState: map.cameraState)
-    camera.zoom = min(19.5, max(4, map.cameraState.zoom + step))
-    view.mapView.camera.ease(to: camera, duration: 0.3)
+    let base = holdCamera ? (heldCamera ?? CameraOptions(cameraState: map.cameraState)) : CameraOptions(cameraState: map.cameraState)
+    var camera = base
+    camera.zoom = min(19.5, max(3, (base.zoom ?? map.cameraState.zoom) + step))
+    hold(camera, on: view, duration: 0.3)
+  }
+
+  /// The whole drive on screen, north up and flat.
+  func showOverview() {
+    guard let view = manager?.navigationMapView, let map = view.mapView.mapboxMap else { return }
+    let path = JoyrideNavigator.shared.drivePath ?? []
+    guard path.count >= 2 else {
+      view.navigationCamera.update(cameraState: .overview)
+      return
+    }
+    let inset = view.safeAreaInsets
+    let padding = UIEdgeInsets(top: inset.top + 30, left: inset.left + 30, bottom: inset.bottom + 30, right: inset.right + 30)
+    guard let camera = try? map.camera(for: path, camera: CameraOptions(padding: padding, bearing: 0, pitch: 0), coordinatesPadding: nil, maxZoom: 17, offset: nil)
+    else { return }
+    hold(camera, on: view, duration: 0.6)
   }
 
   func follow() {
-    manager?.navigationMapView?.navigationCamera.update(cameraState: .following)
+    holdCamera = false
+    heldCamera = nil
+    refreshLocationButton()
+    let view = manager?.navigationMapView
+    JoyrideCompass.apply(to: view)
+    view?.navigationCamera.update(cameraState: .following)
+  }
+
+  func endDrivingCamera() {
+    cameraWatch = nil
+    holdCamera = false
+    heldCamera = nil
+    locationButton = nil
   }
 
   /// After a drive ends: no route left on the car's map, just you where you are.

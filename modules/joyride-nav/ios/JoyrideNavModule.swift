@@ -124,6 +124,8 @@ final class JoyrideNavigator: NSObject, NavigationViewControllerDelegate {
   private var provider: MapboxNavigationProvider?
   private var providerIsSimulated = false
   private var session: ReplaySession?
+  /// The whole drive being guided (for CarPlay's overview), or nil.
+  var drivePath: [CLLocationCoordinate2D]? { session?.points }
   private var onEnded: ((Bool, Bool) -> Void)?
   private var arrived = false
 
